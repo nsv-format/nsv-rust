@@ -41,10 +41,18 @@ unescape("\\");              // ""
 All core operations have `_bytes` variants for working with arbitrary ASCII-compatible encodings (Latin-1, Shift-JIS, raw binary, etc). No UTF-8 assumption.
 
 ```rust
-use nsv::{decode_bytes, encode_bytes, escape_bytes, unescape_bytes};
+use nsv::{decode_bytes, encode_bytes};
+use std::borrow::Cow;
 
+// Cells are Cow<[u8]>, borrowed from the input unless unescaping was needed
 let data = decode_bytes(b"a\nb\n\nc\nd\n\n");
-let encoded = encode_bytes(&data);
+
+// encode_bytes takes owned cells
+let owned: Vec<Vec<Vec<u8>>> = data
+    .into_iter()
+    .map(|row| row.into_iter().map(Cow::into_owned).collect())
+    .collect();
+let encoded = encode_bytes(&owned);
 ```
 
 ### Projected decode
@@ -150,16 +158,16 @@ assert_eq!(nsv::encode(&data), encoded);
 |----------|-----------|
 | `decode` | `(&str) -> Vec<Vec<String>>` |
 | `encode` | `(&[Vec<String>]) -> String` |
-| `decode_bytes` | `(&[u8]) -> Vec<Vec<Vec<u8>>>` |
+| `decode_bytes` | `(&[u8]) -> Vec<Vec<Cow<[u8]>>>` |
 | `encode_bytes` | `(&[Vec<Vec<u8>>]) -> Vec<u8>` |
-| `decode_bytes_projected` | `(&[u8], &[usize]) -> Vec<Vec<Vec<u8>>>` |
+| `decode_bytes_projected` | `(&[u8], &[usize]) -> Vec<Vec<Cow<[u8]>>>` |
 
 ### Cell escaping
 
 | Function | Signature |
 |----------|-----------|
-| `escape` / `unescape` | `(&str) -> String` |
-| `escape_bytes` / `unescape_bytes` | `(&[u8]) -> Vec<u8>` |
+| `escape` / `unescape` | `(&str) -> Cow<str>` |
+| `escape_bytes` / `unescape_bytes` | `(&[u8]) -> Cow<[u8]>` |
 
 ### Validation
 
@@ -187,7 +195,7 @@ assert_eq!(nsv::encode(&data), encoded);
 
 ## Parallel parsing
 
-For inputs above 64KB, `decode_bytes` (and `decode`, and `decode_bytes_projected`) switch from sequential to chunked parallel parsing:
+For large enough inputs, `decode_bytes` (and `decode`, and `decode_bytes_projected`) switch from sequential to chunked parallel parsing:
 
 1. Pick N evenly-spaced byte positions (one per CPU core)
 2. Scan forward from each to the nearest `\n\n` row boundary — O(avg_row_len)
