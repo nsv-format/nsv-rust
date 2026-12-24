@@ -38,7 +38,8 @@ unescape("\\");              // ""
 
 ### Byte-level API
 
-All core operations have `_bytes` variants for working with arbitrary ASCII-compatible encodings (Latin-1, Shift-JIS, raw binary, etc). No UTF-8 assumption.
+All core operations have `_bytes` variants for working with raw binary and arbitrary ASCII-compatible encodings (Latin-1, EUC-JP, etc). No UTF-8 assumption.  
+Encodings that reuse the bytes of `\` or `n` inside multi-byte characters (Shift-JIS, GBK) are not compatible with NSV.
 
 ```rust
 use nsv::{decode_bytes, encode_bytes};
@@ -57,7 +58,8 @@ let encoded = encode_bytes(&owned);
 
 ### Projected decode
 
-Column-selective parsing. Single-pass scan that tracks the column index, skips non-projected columns entirely (no allocation, no unescape), and produces the result directly.
+Column-selective parsing. Single-pass scan that tracks the column index, skips non-projected columns entirely (no allocation, no unescape), and produces the result directly.  
+Every resulting row has one cell per requested column, those missing from the input row are empty.
 
 ```rust
 use nsv::decode_bytes_projected;
@@ -105,7 +107,7 @@ Generic over `T: Clone + PartialEq` — works with strings, bytes, integers, any
 ### Streaming
 
 Resumable `Reader` and `Writer` for incremental I/O — tailing files, sockets, pipes, etc.
-For finite/in-memory data, use `decode`/`encode` instead.
+For finite/in-memory data, use `decode`/`encode` instead. Unlike `Reader`, `decode` emits the incomplete trailing row, if any.
 
 ```rust
 use nsv::{Reader, Writer};
@@ -179,7 +181,8 @@ assert_eq!(nsv::encode(&data), encoded);
 
 | Type | Method | Signature |
 |------|--------|-----------|
-| `Reader<R>` | `next_row` | `(&mut self) -> io::Result<Option<Vec<Vec<u8>>>>` |
+| `Reader<R>` | `from_buf_reader` | `(BufReader<R>) -> Self` |
+| | `next_row` | `(&mut self) -> io::Result<Option<Vec<Vec<u8>>>>` |
 | | `partial_row` | `(&self) -> &[Vec<u8>]` |
 | | `partial_cell` | `(&self) -> &[u8]` |
 | | `into_inner` | `(self) -> BufReader<R>` |
@@ -195,11 +198,12 @@ assert_eq!(nsv::encode(&data), encoded);
 
 ## Parallel parsing
 
-For large enough inputs, `decode_bytes` (and `decode`, and `decode_bytes_projected`) switch from sequential to chunked parallel parsing:
+With the `parallel` feature (on by default), `decode_bytes` (and `decode`, and `decode_bytes_projected`) switch from sequential to chunked parallel parsing for large enough inputs:
 
-1. Pick N evenly-spaced byte positions (one per CPU core)
-2. Scan forward from each to the nearest `\n\n` row boundary — O(avg_row_len)
+1. Pick N evenly-spaced byte positions (one per `rayon` thread)
+2. Scan forward from each to the next `\n\n` row boundary — O(avg_row_len)
 3. Each worker independently parses its chunk (boundary scan + cell split + unescape)
 
-This works because literal `0x0A` in NSV is always structural (never escaped), so row-boundary recovery from any byte position is a trivial forward scan. The sequential phase is O(N), not O(input_len) — all real work is parallel.
+This works because literal `0x0A` in NSV is always structural (never escaped), so row-boundary recovery from any byte position is a trivial forward scan. Outside of the workers, there's only finding the split points and concatenating the resulting rows.  
+`decode` then converts the cells to `String`s sequentially, prefer `decode_bytes` where that matters.
 

@@ -1,20 +1,21 @@
 //! NSV (Newline-Separated Values) format implementation for Rust
 //!
-//! Fast implementation using memchr, with optional parallel parsing via rayon.
-//! See https://nsv-format.org for the specification.
+//! Optional parallel parsing via rayon, with memchr used to find the split points.
+//! See <https://nsv-format.org> for the specification.
 //!
 //! ## Parallel Parsing Strategy
 //!
-//! For files larger than 64KB, we use a chunked parallel approach:
-//! 1. Pick N evenly-spaced byte positions (one per CPU core)
-//! 2. For each, scan forward to the nearest `\n\n` row boundary — O(avg_row_len)
+//! For large enough inputs, we use a chunked parallel approach:
+//! 1. Pick N evenly-spaced byte positions (one per rayon thread)
+//! 2. For each, scan forward to the next `\n\n` row boundary — O(avg_row_len)
 //! 3. Each worker independently parses its chunk (boundary scan + cell split + unescape)
 //!
 //! This works because literal `0x0A` bytes in NSV are always structural (never escaped),
 //! so row alignment recovery from any byte position is a trivial forward scan.
-//! The sequential phase is O(N), not O(input_len) — all real work is parallel.
+//! Outside of the workers, there's only finding the split points and concatenating
+//! the resulting rows. `decode` then converts the cells to `String`s sequentially.
 //!
-//! For smaller files, we use a sequential fast path to avoid thread overhead.
+//! For smaller inputs, we use a sequential fast path to avoid thread overhead.
 
 pub mod util;
 
@@ -96,9 +97,9 @@ fn decode_bytes_sequential<'a>(input: &'a [u8]) -> Vec<Vec<Cow<'a, [u8]>>> {
 
 /// Chunked parallel implementation for large inputs (byte-level).
 ///
-/// Splits the input into N equal-sized byte chunks (one per core), aligns each
-/// split point to the nearest `\n\n` row boundary, and parses each chunk
-/// independently. The sequential phase is O(N), not O(input_len).
+/// Splits the input into N equal-sized byte chunks (one per rayon thread), moves
+/// each split point forward to the next `\n\n` row boundary, and parses each chunk
+/// independently.
 #[cfg(feature = "parallel")]
 fn decode_bytes_parallel<'a>(input: &'a [u8]) -> Vec<Vec<Cow<'a, [u8]>>> {
     let num_threads = rayon::current_num_threads();
@@ -249,7 +250,7 @@ pub fn escape_bytes(s: &[u8]) -> Cow<'_, [u8]> {
 //
 // Single-pass scan that tracks the column index, skips non-projected
 // columns entirely (no allocation, no unescape), and directly produces
-// the final `Vec<Vec<Vec<u8>>>`.
+// the final `Vec<Vec<Cow<[u8]>>>`.
 
 /// Build a column-map: `col_map[original_col] = projected_index`.
 /// Entries for non-projected columns are `usize::MAX`.
@@ -266,7 +267,8 @@ fn build_col_map(columns: &[usize]) -> (Vec<usize>, usize) {
 ///
 /// Single-pass: scans for cell/row boundaries and directly unescapes
 /// only the cells in projected columns.  No intermediate structural index.
-/// Each inner vec has exactly `columns.len()` entries (same order as `columns`).
+/// Each inner vec has exactly `columns.len()` entries (same order as `columns`),
+/// cells missing from the input row are empty.
 ///
 /// Cells are returned as `Cow<[u8]>` — borrowed when no unescaping was needed.
 pub fn decode_bytes_projected<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Vec<Cow<'a, [u8]>>> {
@@ -391,7 +393,7 @@ pub fn encode(data: &[Vec<String>]) -> String {
         result.push(b'\n');
     }
 
-    // Safety: encoding only inserts ASCII bytes (\, n, LF) — preserves UTF-8.
+    // Never panics: encoding only inserts ASCII bytes (\, n, LF) — preserves UTF-8.
     String::from_utf8(result).unwrap()
 }
 
@@ -423,7 +425,7 @@ pub struct Warning {
 pub enum WarningKind {
     /// `\` followed by a byte other than `n` or `\`
     UnknownEscape(u8),
-    /// `\` immediately before LF or at EOF
+    /// `\` immediately before LF (unless it's the empty cell token) or at EOF
     DanglingBackslash,
     /// Non-empty input not ending with LF
     NoTerminalLf,
@@ -739,8 +741,8 @@ mod tests {
 
     #[test]
     fn test_large_file() {
-        // Generate ~10MB of data to verify parallel path is exercised
-        // (needs to exceed PARALLEL_THRESHOLD of 64KB)
+        // Generate ~2MB of data to verify parallel path is exercised
+        // (needs to exceed PARALLEL_THRESHOLD)
         let large_data: Vec<Vec<String>> = (0..100_000)
             .map(|i| vec![format!("row{}", i), format!("data{}", i)])
             .collect();
@@ -813,7 +815,7 @@ mod tests {
     #[test]
     fn test_bytes_non_utf8() {
         // Latin-1 bytes with values > 0x7F — not valid UTF-8
-        let cell1: Vec<u8> = vec![0xC0, 0xE9, 0xF1]; // àéñ in Latin-1
+        let cell1: Vec<u8> = vec![0xC0, 0xE9, 0xF1]; // Àéñ in Latin-1
         let cell2: Vec<u8> = vec![0xFF, 0xFE, 0x80]; // arbitrary high bytes
         let original: Vec<Vec<Vec<u8>>> = vec![vec![cell1.clone(), cell2.clone()]];
 

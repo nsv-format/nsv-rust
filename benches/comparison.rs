@@ -159,7 +159,7 @@ fn generate_realistic_heterogeneous_table(rows: usize) -> Vec<Vec<String>> {
 }
 
 fn generate_nested_encoding_data(rows: usize, cells_per_row: usize) -> Vec<Vec<String>> {
-    // Both formats suffer: encoding structured data inside cells
+    // Structured data inside cells: full of commas and quotes, nothing for NSV to escape
     let json_samples = [
         r#"{"id": 1, "name": "Item A", "price": 9.99}"#,
         r#"{"tags": ["urgent", "review"], "count": 42}"#,
