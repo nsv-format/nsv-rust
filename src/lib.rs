@@ -429,11 +429,14 @@ pub enum WarningKind {
     DanglingBackslash,
     /// Non-empty input not ending with LF
     NoTerminalLf,
+    /// Input ending with LF, but without the empty line that terminates the last row
+    IncompleteRow,
 }
 
 /// Report edge cases in raw NSV input without altering parsing behavior.
 ///
-/// Warns on unknown escape sequences, dangling backslashes, and missing terminal LF.
+/// Warns on unknown escape sequences, dangling backslashes, and missing cell/row termination
+/// at the end. No warnings means that the input is what `encode` could have produced.
 /// Positions are byte offsets; line and col are 1-indexed.
 pub fn check(input: &[u8]) -> Vec<Warning> {
     if input.is_empty() {
@@ -489,6 +492,13 @@ pub fn check(input: &[u8]) -> Vec<Warning> {
             pos: len,
             line,
             col: len - line_start + 1,
+        });
+    } else if len > 1 && input[len - 2] != b'\n' {
+        warnings.push(Warning {
+            kind: WarningKind::IncompleteRow,
+            pos: len,
+            line,
+            col: 1,
         });
     }
 
@@ -919,7 +929,7 @@ mod tests {
 
     #[test]
     fn test_check_single_unknown_escape() {
-        let warnings = check(b"hello\\tworld\n");
+        let warnings = check(b"hello\\tworld\n\n");
         assert_eq!(
             warnings,
             vec![Warning {
@@ -1048,6 +1058,34 @@ mod tests {
     }
 
     #[test]
+    fn test_check_incomplete_row() {
+        assert_eq!(
+            check(b"a\n\nb\nc\n"),
+            vec![Warning {
+                kind: WarningKind::IncompleteRow,
+                pos: 7,
+                line: 5,
+                col: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn test_check_silent_iff_valid() {
+        let mut inputs = vec![vec![]];
+        let mut i = 0;
+        while i < inputs.len() {
+            let input: Vec<u8> = inputs[i].clone();
+            let s = std::str::from_utf8(&input).unwrap();
+            assert_eq!(check(&input).is_empty(), encode(&decode(s)) == s, "{s:?}");
+            if input.len() < 6 {
+                inputs.extend(b"\\na\n".iter().map(|&b| [&input[..], &[b]].concat()));
+            }
+            i += 1;
+        }
+    }
+
+    #[test]
     fn test_check_combination() {
         // \(0) t(1) h(2) e(3) l(4) l(5) o(6) \(7) LF(8) w(9) o(10) r(11) l(12) d(13)
         let warnings = check(b"\\thello\\\nworld");
@@ -1078,8 +1116,8 @@ mod tests {
 
     #[test]
     fn test_check_non_utf8() {
-        // Non-UTF-8 bytes with a bad escape: 0xFF 0xFE \t 0x80 LF
-        let input: &[u8] = &[0xFF, 0xFE, b'\\', b't', 0x80, b'\n'];
+        // Non-UTF-8 bytes with a bad escape: 0xFF 0xFE \t 0x80 LF LF
+        let input: &[u8] = &[0xFF, 0xFE, b'\\', b't', 0x80, b'\n', b'\n'];
         let warnings = check(input);
         assert_eq!(
             warnings,
