@@ -86,7 +86,7 @@ for w in &warnings {
 }
 ```
 
-Warning kinds: `UnknownEscape(u8)`, `DanglingBackslash`, `NoTerminalLf`, `IncompleteRow`.
+Warning kinds: `UnknownEscape(u8)`, `DanglingBackslash`, `IncompleteCell`, `IncompleteRow`.
 
 `check` is opt-in diagnostics — it doesn't alter parsing behavior.
 

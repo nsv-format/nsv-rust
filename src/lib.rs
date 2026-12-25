@@ -427,9 +427,9 @@ pub enum WarningKind {
     UnknownEscape(u8),
     /// `\` immediately before LF (unless it's the empty cell token) or at EOF
     DanglingBackslash,
-    /// Non-empty input not ending with LF
-    NoTerminalLf,
-    /// Input ending with LF, but without the empty line that terminates the last row
+    /// Input ending without the LF that terminates the last cell
+    IncompleteCell,
+    /// Input ending without the LF that terminates the last row, with the last cell being complete
     IncompleteRow,
 }
 
@@ -488,7 +488,7 @@ pub fn check(input: &[u8]) -> Vec<Warning> {
 
     if line_start != len {
         warnings.push(Warning {
-            kind: WarningKind::NoTerminalLf,
+            kind: WarningKind::IncompleteCell,
             pos: len,
             line,
             col: len - line_start + 1,
@@ -990,7 +990,7 @@ mod tests {
                     col: 5,
                 },
                 Warning {
-                    kind: WarningKind::NoTerminalLf,
+                    kind: WarningKind::IncompleteCell,
                     pos: 5,
                     line: 1,
                     col: 6,
@@ -1044,12 +1044,12 @@ mod tests {
     }
 
     #[test]
-    fn test_check_no_terminal_lf() {
+    fn test_check_incomplete_cell() {
         let warnings = check(b"hello");
         assert_eq!(
             warnings,
             vec![Warning {
-                kind: WarningKind::NoTerminalLf,
+                kind: WarningKind::IncompleteCell,
                 pos: 5,
                 line: 1,
                 col: 6,
@@ -1105,7 +1105,7 @@ mod tests {
                     col: 8,
                 },
                 Warning {
-                    kind: WarningKind::NoTerminalLf,
+                    kind: WarningKind::IncompleteCell,
                     pos: 14,
                     line: 2,
                     col: 6,
