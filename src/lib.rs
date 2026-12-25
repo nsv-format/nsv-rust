@@ -429,7 +429,7 @@ pub enum WarningKind {
     DanglingBackslash,
     /// Input ending without the LF that terminates the last cell
     IncompleteCell,
-    /// Input ending without the LF that terminates the last row, with the last cell being complete
+    /// Input ending without the LF that terminates the last row, always the case for an incomplete cell
     IncompleteRow,
 }
 
@@ -493,12 +493,14 @@ pub fn check(input: &[u8]) -> Vec<Warning> {
             line,
             col: len - line_start + 1,
         });
-    } else if len > 1 && input[len - 2] != b'\n' {
+    }
+
+    if input != b"\n" && !input.ends_with(b"\n\n") {
         warnings.push(Warning {
             kind: WarningKind::IncompleteRow,
             pos: len,
             line,
-            col: 1,
+            col: len - line_start + 1,
         });
     }
 
@@ -995,6 +997,12 @@ mod tests {
                     line: 1,
                     col: 6,
                 },
+                Warning {
+                    kind: WarningKind::IncompleteRow,
+                    pos: 5,
+                    line: 1,
+                    col: 6,
+                },
             ]
         );
     }
@@ -1048,12 +1056,20 @@ mod tests {
         let warnings = check(b"hello");
         assert_eq!(
             warnings,
-            vec![Warning {
-                kind: WarningKind::IncompleteCell,
-                pos: 5,
-                line: 1,
-                col: 6,
-            }]
+            vec![
+                Warning {
+                    kind: WarningKind::IncompleteCell,
+                    pos: 5,
+                    line: 1,
+                    col: 6,
+                },
+                Warning {
+                    kind: WarningKind::IncompleteRow,
+                    pos: 5,
+                    line: 1,
+                    col: 6,
+                },
+            ]
         );
     }
 
@@ -1106,6 +1122,12 @@ mod tests {
                 },
                 Warning {
                     kind: WarningKind::IncompleteCell,
+                    pos: 14,
+                    line: 2,
+                    col: 6,
+                },
+                Warning {
+                    kind: WarningKind::IncompleteRow,
                     pos: 14,
                     line: 2,
                     col: 6,
