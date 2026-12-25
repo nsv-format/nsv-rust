@@ -80,13 +80,17 @@ let reordered = decode_bytes_projected(input, &[2, 0]);
 ```rust
 use nsv::check;
 
-let warnings = check(b"hello\\x\nworld\n");
+let warnings = check(b"hello\\x\nworld\\");
 for w in &warnings {
     println!("{}:{} {:?}", w.line, w.col, w.kind);
 }
+// 1:6 UnknownEscape(120)
+// 2:6 DanglingBackslash
+// 2:7 IncompleteCell
+// 2:7 IncompleteRow
 ```
 
-Warning kinds: `UnknownEscape(u8)`, `DanglingBackslash`, `NoTerminalLf`.
+Warning kinds: `UnknownEscape(u8)`, `DanglingBackslash`, `IncompleteCell`, `IncompleteRow`.
 
 `check` is opt-in diagnostics — it doesn't alter parsing behavior.
 

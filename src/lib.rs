@@ -427,13 +427,16 @@ pub enum WarningKind {
     UnknownEscape(u8),
     /// `\` immediately before LF (unless it's the empty cell token) or at EOF
     DanglingBackslash,
-    /// Non-empty input not ending with LF
-    NoTerminalLf,
+    /// Input ending without the LF that terminates the last cell
+    IncompleteCell,
+    /// Input ending without the LF that terminates the last row, always the case for an incomplete cell
+    IncompleteRow,
 }
 
 /// Report edge cases in raw NSV input without altering parsing behavior.
 ///
-/// Warns on unknown escape sequences, dangling backslashes, and missing terminal LF.
+/// Warns on unknown escape sequences, dangling backslashes, and missing cell/row termination
+/// at the end. No warnings means that the input is what `encode` could have produced.
 /// Positions are byte offsets; line and col are 1-indexed.
 pub fn check(input: &[u8]) -> Vec<Warning> {
     if input.is_empty() {
@@ -485,7 +488,16 @@ pub fn check(input: &[u8]) -> Vec<Warning> {
 
     if line_start != len {
         warnings.push(Warning {
-            kind: WarningKind::NoTerminalLf,
+            kind: WarningKind::IncompleteCell,
+            pos: len,
+            line,
+            col: len - line_start + 1,
+        });
+    }
+
+    if input != b"\n" && !input.ends_with(b"\n\n") {
+        warnings.push(Warning {
+            kind: WarningKind::IncompleteRow,
             pos: len,
             line,
             col: len - line_start + 1,
@@ -919,7 +931,7 @@ mod tests {
 
     #[test]
     fn test_check_single_unknown_escape() {
-        let warnings = check(b"hello\\tworld\n");
+        let warnings = check(b"hello\\tworld\n\n");
         assert_eq!(
             warnings,
             vec![Warning {
@@ -980,7 +992,13 @@ mod tests {
                     col: 5,
                 },
                 Warning {
-                    kind: WarningKind::NoTerminalLf,
+                    kind: WarningKind::IncompleteCell,
+                    pos: 5,
+                    line: 1,
+                    col: 6,
+                },
+                Warning {
+                    kind: WarningKind::IncompleteRow,
                     pos: 5,
                     line: 1,
                     col: 6,
@@ -1034,17 +1052,53 @@ mod tests {
     }
 
     #[test]
-    fn test_check_no_terminal_lf() {
+    fn test_check_incomplete_cell() {
         let warnings = check(b"hello");
         assert_eq!(
             warnings,
+            vec![
+                Warning {
+                    kind: WarningKind::IncompleteCell,
+                    pos: 5,
+                    line: 1,
+                    col: 6,
+                },
+                Warning {
+                    kind: WarningKind::IncompleteRow,
+                    pos: 5,
+                    line: 1,
+                    col: 6,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_check_incomplete_row() {
+        assert_eq!(
+            check(b"a\n\nb\nc\n"),
             vec![Warning {
-                kind: WarningKind::NoTerminalLf,
-                pos: 5,
-                line: 1,
-                col: 6,
+                kind: WarningKind::IncompleteRow,
+                pos: 7,
+                line: 5,
+                col: 1,
             }]
         );
+    }
+
+    #[test]
+    fn test_check_silent_iff_valid() {
+        let mut inputs = vec![vec![]];
+        let mut i = 0;
+        while i < inputs.len() {
+            let input: Vec<u8> = inputs[i].clone();
+            let s = std::str::from_utf8(&input).unwrap();
+            assert_eq!(check(&input).is_empty(), encode(&decode(s)) == s, "{s:?}");
+            if input.len() < 6 {
+                inputs.extend(b"\\na\n".iter().map(|&b| [&input[..], &[b]].concat()));
+            }
+            i += 1;
+        }
     }
 
     #[test]
@@ -1067,7 +1121,13 @@ mod tests {
                     col: 8,
                 },
                 Warning {
-                    kind: WarningKind::NoTerminalLf,
+                    kind: WarningKind::IncompleteCell,
+                    pos: 14,
+                    line: 2,
+                    col: 6,
+                },
+                Warning {
+                    kind: WarningKind::IncompleteRow,
                     pos: 14,
                     line: 2,
                     col: 6,
@@ -1078,8 +1138,8 @@ mod tests {
 
     #[test]
     fn test_check_non_utf8() {
-        // Non-UTF-8 bytes with a bad escape: 0xFF 0xFE \t 0x80 LF
-        let input: &[u8] = &[0xFF, 0xFE, b'\\', b't', 0x80, b'\n'];
+        // Non-UTF-8 bytes with a bad escape: 0xFF 0xFE \t 0x80 LF LF
+        let input: &[u8] = &[0xFF, 0xFE, b'\\', b't', 0x80, b'\n', b'\n'];
         let warnings = check(input);
         assert_eq!(
             warnings,
