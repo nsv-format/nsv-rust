@@ -35,7 +35,7 @@ const PARALLEL_THRESHOLD: usize = 256 * 1024;
 pub fn decode(s: &str) -> Vec<Vec<String>> {
     #[cfg(feature = "parallel")]
     if s.len() >= PARALLEL_THRESHOLD {
-        return decode_bytes_parallel(s.as_bytes(), decode_sequential);
+        return split_rows(s.as_bytes()).into_par_iter().flat_map_iter(decode_sequential).collect();
     }
 
     decode_sequential(s.as_bytes())
@@ -70,7 +70,7 @@ pub fn decode_bytes<'a>(input: &'a [u8]) -> Vec<Vec<Cow<'a, [u8]>>> {
 
     #[cfg(feature = "parallel")]
     if input.len() >= PARALLEL_THRESHOLD {
-        return decode_bytes_parallel(input, decode_bytes_sequential);
+        return split_rows(input).into_par_iter().flat_map_iter(decode_bytes_sequential).collect();
     }
 
     decode_bytes_sequential(input)
@@ -105,19 +105,14 @@ fn decode_bytes_sequential<'a>(input: &'a [u8]) -> Vec<Vec<Cow<'a, [u8]>>> {
     data
 }
 
-/// Chunked parallel implementation for large inputs (byte-level).
+/// Split a large input into chunks that can be decoded independently, one per rayon thread.
 ///
-/// Splits the input into N equal-sized byte chunks (one per rayon thread), moves
-/// each split point forward to the next `\n\n` row boundary, and parses each chunk
-/// independently with `sequential`.
+/// Starts from equal-sized chunks, and moves each split point forward to the next
+/// `\n\n` row boundary.
 #[cfg(feature = "parallel")]
-fn decode_bytes_parallel<'a, T: Send>(input: &'a [u8], sequential: impl Fn(&'a [u8]) -> Vec<T> + Sync) -> Vec<T> {
+fn split_rows(input: &[u8]) -> Vec<&[u8]> {
     let num_threads = rayon::current_num_threads();
     let chunk_size = input.len() / num_threads;
-
-    if chunk_size == 0 {
-        return sequential(input);
-    }
 
     // Find N-1 split points at \n\n boundaries near evenly-spaced positions.
     // Cost: O(N * avg_row_len) — negligible compared to input size.
@@ -137,25 +132,7 @@ fn decode_bytes_parallel<'a, T: Send>(input: &'a [u8], sequential: impl Fn(&'a [
     splits.push(input.len());
     splits.dedup();
 
-    if splits.len() <= 2 {
-        return sequential(input);
-    }
-
-    // Parse each chunk in parallel. Each chunk starts at a row boundary
-    // (or byte 0), so the sequential parser produces correct results per chunk.
-    let chunks: Vec<&[u8]> = splits.windows(2).map(|w| &input[w[0]..w[1]]).collect();
-
-    let chunk_results: Vec<Vec<T>> = chunks
-        .par_iter()
-        .map(|chunk| sequential(chunk))
-        .collect();
-
-    let total_rows: usize = chunk_results.iter().map(|r| r.len()).sum();
-    let mut result = Vec::with_capacity(total_rows);
-    for chunk_rows in chunk_results {
-        result.extend(chunk_rows);
-    }
-    result
+    splits.windows(2).map(|w| &input[w[0]..w[1]]).collect()
 }
 
 /// Unescape a single NSV cell.
@@ -288,7 +265,7 @@ pub fn decode_bytes_projected<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Vec
 
     #[cfg(feature = "parallel")]
     if input.len() >= PARALLEL_THRESHOLD {
-        return decode_bytes_parallel(input, |chunk| decode_projected_sequential(chunk, columns));
+        return split_rows(input).into_par_iter().flat_map_iter(|chunk| decode_projected_sequential(chunk, columns)).collect();
     }
 
     decode_projected_sequential(input, columns)
