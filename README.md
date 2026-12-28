@@ -208,6 +208,5 @@ With the `parallel` feature (on by default), `decode_bytes` (and `decode`, and `
 2. Scan forward from each to the next `\n\n` row boundary — O(avg_row_len)
 3. Each worker independently parses its chunk (boundary scan + cell split + unescape)
 
-This works because literal `0x0A` in NSV is always structural (never escaped), so row-boundary recovery from any byte position is a trivial forward scan. Outside of the workers, there's only finding the split points and concatenating the resulting rows.  
-`decode` then converts the cells to `String`s sequentially, prefer `decode_bytes` where that matters.
+This works because literal `0x0A` in NSV is always structural (never escaped), so row-boundary recovery from any byte position is a trivial forward scan. Outside of the workers, there's only finding the split points and concatenating the resulting rows.
 
