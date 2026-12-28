@@ -33,12 +33,29 @@ const PARALLEL_THRESHOLD: usize = 256 * 1024;
 
 /// Decode an NSV string into a seqseq.
 pub fn decode(s: &str) -> Vec<Vec<String>> {
-    decode_cells(s.as_bytes(), |cell| {
-        // SAFETY: input was &str (valid UTF-8). NSV splitting and unescaping
-        // only operate on ASCII bytes (0x0A, 0x5C, 0x6E), which cannot split
-        // a multi-byte UTF-8 sequence. Each resulting cell is therefore valid UTF-8.
-        unsafe { String::from_utf8_unchecked(unescape_bytes(cell).into_owned()) }
-    })
+    #[cfg(feature = "parallel")]
+    if s.len() >= PARALLEL_THRESHOLD {
+        return decode_bytes_parallel(s.as_bytes(), decode_sequential);
+    }
+
+    decode_sequential(s.as_bytes())
+}
+
+/// Sequential `decode`, the bytes have to come from a string.
+fn decode_sequential(input: &[u8]) -> Vec<Vec<String>> {
+    decode_bytes_sequential(input)
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|cell| {
+                    // SAFETY: input was &str (valid UTF-8). NSV splitting and unescaping
+                    // only operate on ASCII bytes (0x0A, 0x5C, 0x6E), which cannot split
+                    // a multi-byte UTF-8 sequence. Each resulting cell is therefore valid UTF-8.
+                    unsafe { String::from_utf8_unchecked(cell.into_owned()) }
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Decode raw bytes into a seqseq of byte slices.
@@ -47,32 +64,38 @@ pub fn decode(s: &str) -> Vec<Vec<String>> {
 /// Cells are returned as `Cow<[u8]>` — borrowed when no unescaping was needed
 /// (zero-copy), owned when the cell contained escape sequences.
 pub fn decode_bytes<'a>(input: &'a [u8]) -> Vec<Vec<Cow<'a, [u8]>>> {
-    decode_cells(input, unescape_bytes)
-}
-
-/// Split the input into cells, convert each with `f`.
-fn decode_cells<'a, T: Send>(input: &'a [u8], f: impl Fn(&'a [u8]) -> T + Sync) -> Vec<Vec<T>> {
-    #[cfg(feature = "parallel")]
-    if input.len() >= PARALLEL_THRESHOLD {
-        return decode_parallel(input, f);
+    if input.is_empty() {
+        return Vec::new();
     }
 
-    decode_sequential(input, &f)
+    #[cfg(feature = "parallel")]
+    if input.len() >= PARALLEL_THRESHOLD {
+        return decode_bytes_parallel(input, decode_bytes_sequential);
+    }
+
+    decode_bytes_sequential(input)
 }
 
 /// Sequential implementation (byte-level).
-fn decode_sequential<'a, T>(mut input: &'a [u8], f: &impl Fn(&'a [u8]) -> T) -> Vec<Vec<T>> {
+fn decode_bytes_sequential<'a>(input: &'a [u8]) -> Vec<Vec<Cow<'a, [u8]>>> {
     let mut data = Vec::new();
-    let mut row = Vec::new(); // reused, so that every row is allocated once and at its exact size
+    let mut row: Vec<Cow<'a, [u8]>> = Vec::new();
+    let mut start = 0;
 
-    while !input.is_empty() {
-        let end = line_end(input);
-        if end > 0 {
-            row.push(f(&input[..end]));
-        } else {
-            data.push(row.drain(..).collect());
+    for (pos, &b) in input.iter().enumerate() {
+        if b == b'\n' {
+            if pos > start {
+                row.push(unescape_bytes(&input[start..pos]));
+            } else {
+                data.push(row);
+                row = Vec::new();
+            }
+            start = pos + 1;
         }
-        input = input.get(end + 1..).unwrap_or_default();
+    }
+
+    if start < input.len() {
+        row.push(unescape_bytes(&input[start..]));
     }
 
     if !row.is_empty() {
@@ -82,29 +105,18 @@ fn decode_sequential<'a, T>(mut input: &'a [u8], f: &impl Fn(&'a [u8]) -> T) -> 
     data
 }
 
-/// Position of the first LF, or the length of the input if there is none.
-#[inline]
-fn line_end(input: &[u8]) -> usize {
-    // Most cells are short, not worth a memchr call
-    let near = input.len().min(16);
-    match input[..near].iter().position(|&b| b == b'\n') {
-        Some(pos) => pos,
-        None => memchr::memchr(b'\n', &input[near..]).map_or(input.len(), |pos| near + pos),
-    }
-}
-
 /// Chunked parallel implementation for large inputs (byte-level).
 ///
 /// Splits the input into N equal-sized byte chunks (one per rayon thread), moves
 /// each split point forward to the next `\n\n` row boundary, and parses each chunk
-/// independently.
+/// independently with `sequential`.
 #[cfg(feature = "parallel")]
-fn decode_parallel<'a, T: Send>(input: &'a [u8], f: impl Fn(&'a [u8]) -> T + Sync) -> Vec<Vec<T>> {
+fn decode_bytes_parallel<'a, T: Send>(input: &'a [u8], sequential: impl Fn(&'a [u8]) -> Vec<T> + Sync) -> Vec<T> {
     let num_threads = rayon::current_num_threads();
     let chunk_size = input.len() / num_threads;
 
     if chunk_size == 0 {
-        return decode_sequential(input, &f);
+        return sequential(input);
     }
 
     // Find N-1 split points at \n\n boundaries near evenly-spaced positions.
@@ -126,16 +138,16 @@ fn decode_parallel<'a, T: Send>(input: &'a [u8], f: impl Fn(&'a [u8]) -> T + Syn
     splits.dedup();
 
     if splits.len() <= 2 {
-        return decode_sequential(input, &f);
+        return sequential(input);
     }
 
     // Parse each chunk in parallel. Each chunk starts at a row boundary
     // (or byte 0), so the sequential parser produces correct results per chunk.
     let chunks: Vec<&[u8]> = splits.windows(2).map(|w| &input[w[0]..w[1]]).collect();
 
-    let chunk_results: Vec<Vec<Vec<T>>> = chunks
+    let chunk_results: Vec<Vec<T>> = chunks
         .par_iter()
-        .map(|chunk| decode_sequential(chunk, &f))
+        .map(|chunk| sequential(chunk))
         .collect();
 
     let total_rows: usize = chunk_results.iter().map(|r| r.len()).sum();
@@ -276,7 +288,7 @@ pub fn decode_bytes_projected<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Vec
 
     #[cfg(feature = "parallel")]
     if input.len() >= PARALLEL_THRESHOLD {
-        return decode_projected_parallel(input, columns);
+        return decode_bytes_parallel(input, |chunk| decode_projected_sequential(chunk, columns));
     }
 
     decode_projected_sequential(input, columns)
@@ -332,51 +344,6 @@ fn decode_projected_sequential<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Ve
     }
 
     data
-}
-
-/// Parallel single-pass projected decode.
-#[cfg(feature = "parallel")]
-fn decode_projected_parallel<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Vec<Cow<'a, [u8]>>> {
-    let num_threads = rayon::current_num_threads();
-    let chunk_size = input.len() / num_threads;
-
-    if chunk_size == 0 {
-        return decode_projected_sequential(input, columns);
-    }
-
-    let finder = memmem::Finder::new(b"\n\n");
-    let mut splits = Vec::with_capacity(num_threads + 1);
-    splits.push(0usize);
-
-    for i in 1..num_threads {
-        let nominal = i * chunk_size;
-        if let Some(offset) = finder.find(&input[nominal..]) {
-            let split = nominal + offset + 2;
-            if split < input.len() {
-                splits.push(split);
-            }
-        }
-    }
-    splits.push(input.len());
-    splits.dedup();
-
-    if splits.len() <= 2 {
-        return decode_projected_sequential(input, columns);
-    }
-
-    let chunks: Vec<&[u8]> = splits.windows(2).map(|w| &input[w[0]..w[1]]).collect();
-
-    let chunk_results: Vec<Vec<Vec<Cow<'a, [u8]>>>> = chunks
-        .par_iter()
-        .map(|chunk| decode_projected_sequential(chunk, columns))
-        .collect();
-
-    let total_rows: usize = chunk_results.iter().map(|r| r.len()).sum();
-    let mut result = Vec::with_capacity(total_rows);
-    for chunk_rows in chunk_results {
-        result.extend(chunk_rows);
-    }
-    result
 }
 
 /// Encode a seqseq into an NSV string.
@@ -711,16 +678,6 @@ mod tests {
     fn test_empty_input() {
         let result = decode("");
         assert_eq!(result, Vec::<Vec<String>>::new());
-    }
-
-    #[test]
-    fn test_cell_lengths() {
-        // Short and long cells are searched differently
-        let row: Vec<String> = (1..40).map(|len| "x".repeat(len)).collect();
-        let nsv = row.join("\n");
-        assert_eq!(decode(&nsv), vec![row.clone()]);
-        assert_eq!(decode(&format!("{nsv}\n")), vec![row.clone()]);
-        assert_eq!(decode(&format!("{nsv}\n\n\n{nsv}\n\n")), vec![row.clone(), vec![], row]);
     }
 
     #[test]
