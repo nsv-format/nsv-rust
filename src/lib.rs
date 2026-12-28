@@ -333,6 +333,15 @@ fn decode_projected_sequential<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Ve
         data.push(row);
     }
 
+    // Of repeated columns, only the last one is in the map
+    for (proj_idx, &orig_col) in columns.iter().enumerate() {
+        if col_map[orig_col] != proj_idx {
+            for row in &mut data {
+                row[proj_idx] = row[col_map[orig_col]].clone();
+            }
+        }
+    }
+
     data
 }
 
@@ -1187,6 +1196,13 @@ mod tests {
         let nsv = b"a\nb\n\n";
         let projected = owned(decode_bytes_projected(nsv, &[0, 5]));
         assert_eq!(projected[0], vec![b"a".to_vec(), b"".to_vec()]);
+    }
+
+    #[test]
+    fn test_project_repeated() {
+        let result = decode_bytes_projected(b"a\nb\\nb\n\nc\n", &[1, 0, 1, 1]);
+        assert_eq!(result[0], vec![&b"b\nb"[..], b"a", b"b\nb", b"b\nb"]);
+        assert_eq!(result[1], vec![&b""[..], b"c", b"", b""]);
     }
 
     #[test]
