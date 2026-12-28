@@ -254,13 +254,21 @@ pub fn escape_bytes(s: &[u8]) -> Cow<'_, [u8]> {
 
 /// Build a column-map: `col_map[original_col] = projected_index`.
 /// Entries for non-projected columns are `usize::MAX`.
-fn build_col_map(columns: &[usize]) -> (Vec<usize>, usize) {
-    let max_col = columns.iter().copied().max().unwrap_or(0);
+///
+/// Columns starting from `limit` are left out. Repeated ones only get their first
+/// occurrence into the map, the rest are returned as (projected_index, its first occurrence).
+fn build_col_map(columns: &[usize], limit: usize) -> (Vec<usize>, usize, Vec<(usize, usize)>) {
+    let max_col = columns.iter().copied().filter(|&col| col < limit).max().unwrap_or(0);
     let mut col_map = vec![usize::MAX; max_col + 1];
+    let mut repeated = Vec::new();
     for (proj_idx, &orig_col) in columns.iter().enumerate() {
-        col_map[orig_col] = proj_idx;
+        match col_map.get_mut(orig_col) {
+            Some(slot) if *slot == usize::MAX => *slot = proj_idx,
+            Some(first) => repeated.push((proj_idx, *first)),
+            None => {}
+        }
     }
-    (col_map, max_col)
+    (col_map, max_col, repeated)
 }
 
 /// Decode only the specified columns from raw bytes.
@@ -268,7 +276,7 @@ fn build_col_map(columns: &[usize]) -> (Vec<usize>, usize) {
 /// Single-pass: scans for cell/row boundaries and directly unescapes
 /// only the cells in projected columns.  No intermediate structural index.
 /// Each inner vec has exactly `columns.len()` entries (same order as `columns`),
-/// cells missing from the input row are empty.
+/// cells missing from the input row are empty. Columns can be repeated.
 ///
 /// Cells are returned as `Cow<[u8]>` — borrowed when no unescaping was needed.
 pub fn decode_bytes_projected<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Vec<Cow<'a, [u8]>>> {
@@ -286,7 +294,8 @@ pub fn decode_bytes_projected<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Vec
 
 /// Sequential single-pass projected decode.
 fn decode_projected_sequential<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Vec<Cow<'a, [u8]>>> {
-    let (col_map, max_col) = build_col_map(columns);
+    // There cannot be more columns than there are bytes
+    let (col_map, max_col, repeated) = build_col_map(columns, input.len());
     let stride = columns.len();
     let mut data: Vec<Vec<Cow<'a, [u8]>>> = Vec::new();
     let mut row: Vec<Cow<'a, [u8]>> = vec![Cow::Borrowed(b""); stride];
@@ -331,6 +340,14 @@ fn decode_projected_sequential<'a>(input: &'a [u8], columns: &[usize]) -> Vec<Ve
 
     if row_has_cells {
         data.push(row);
+    }
+
+    if !repeated.is_empty() {
+        for row in &mut data {
+            for &(to, from) in &repeated {
+                row[to] = row[from].clone();
+            }
+        }
     }
 
     data
@@ -1187,6 +1204,20 @@ mod tests {
         let nsv = b"a\nb\n\n";
         let projected = owned(decode_bytes_projected(nsv, &[0, 5]));
         assert_eq!(projected[0], vec![b"a".to_vec(), b"".to_vec()]);
+    }
+
+    #[test]
+    fn test_project_repeated() {
+        let input = b"a\nb\\nb\n\nc\n";
+        let result = decode_bytes_projected(input, &[1, 0, 1, 1]);
+        assert_eq!(result[0], vec![&b"b\nb"[..], b"a", b"b\nb", b"b\nb"]);
+        assert_eq!(result[1], vec![&b""[..], b"c", b"", b""]);
+    }
+
+    #[test]
+    fn test_project_far_out_of_range() {
+        let result = decode_bytes_projected(b"a\nb\n\n", &[usize::MAX, 0, 1 << 40]);
+        assert_eq!(result, vec![vec![&b""[..], b"a", b""]]);
     }
 
     #[test]
