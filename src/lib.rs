@@ -206,8 +206,7 @@ pub fn unescape_bytes(s: &[u8]) -> Cow<'_, [u8]> {
 /// Returns `Cow::Borrowed` when no escaping is needed.
 pub fn escape(s: &str) -> Cow<'_, str> {
     match escape_bytes(s.as_bytes()) {
-        // SAFETY: input was &str (valid UTF-8). Borrowed means no transformation,
-        // so the result is the same valid UTF-8 slice.
+        // SAFETY: either the original UTF-8 input or the ASCII empty-cell token.
         Cow::Borrowed(b) => Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(b) }),
         // SAFETY: escape only inserts ASCII bytes (\, n) — preserves UTF-8 validity.
         Cow::Owned(v) => Cow::Owned(unsafe { String::from_utf8_unchecked(v) }),
@@ -222,7 +221,7 @@ pub fn escape(s: &str) -> Cow<'_, str> {
 /// Returns `Cow::Borrowed` when no escaping is needed (non-empty, no `\` or LF).
 pub fn escape_bytes(s: &[u8]) -> Cow<'_, [u8]> {
     if s.is_empty() {
-        return Cow::Owned(b"\\".to_vec());
+        return Cow::Borrowed(b"\\");
     }
 
     if s.contains(&b'\n') || s.contains(&b'\\') {
