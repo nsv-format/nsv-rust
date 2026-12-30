@@ -225,7 +225,7 @@ pub fn escape_bytes(s: &[u8]) -> Cow<'_, [u8]> {
     }
 
     if s.contains(&b'\n') || s.contains(&b'\\') {
-        let mut out = Vec::with_capacity(s.len() + s.len() / 4);
+        let mut out = Vec::with_capacity((s.len() + s.len() / 4).max(8));
         for &b in s {
             match b {
                 b'\\' => {
